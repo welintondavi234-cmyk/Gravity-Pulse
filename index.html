@@ -1,1 +1,320 @@
 
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Gravity Pulse</title>
+<style>
+*{box-sizing:border-box}
+body{
+ margin:0;background:#080b1c;color:white;
+ font-family:Arial,sans-serif;min-height:100vh;
+ display:grid;place-items:center
+}
+#app{width:min(960px,96%);padding:20px}
+.screen{
+ background:linear-gradient(145deg,#18234a,#0b1026);
+ border:1px solid #354b83;border-radius:20px;
+ padding:25px;text-align:center;
+ box-shadow:0 15px 50px #0008
+}
+h1{font-size:clamp(35px,8vw,70px);letter-spacing:4px;
+ color:#42eaff;text-shadow:0 0 25px #168cff}
+button{
+ background:linear-gradient(120deg,#155f91,#5936a8);
+ color:white;border:1px solid #55eaff;
+ border-radius:10px;padding:12px 20px;
+ font-weight:bold;cursor:pointer;margin:5px
+}
+button:disabled{opacity:.3;cursor:not-allowed}
+button:hover:not(:disabled){filter:brightness(1.3)}
+#gameScreen{display:none}
+canvas{width:100%;display:block;border-radius:12px;
+ background:#080d20;touch-action:manipulation}
+#levels{display:grid;grid-template-columns:repeat(5,1fr);gap:7px;margin-top:20px}
+#levels button{padding:10px 3px;font-size:12px}
+#hud{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+#message{font-size:20px;color:#42eaff;margin:12px}
+</style>
+</head>
+<body>
+<div id="app">
+
+<section id="menu" class="screen">
+ <h1>GRAVITY PULSE</h1>
+ <p>40 LEVELS • NEON DIMENSION</p>
+ <button onclick="startGame(1)">JOGAR</button>
+ <button onclick="toggleLevels()">FASES</button>
+ <button onclick="toggleMusic()" id="musicButton">♫ MÚSICA: ON</button>
+ <div id="levelArea" style="display:none">
+  <h2>SELECIONE UMA FASE</h2>
+  <div id="levels"></div>
+ </div>
+ <p>ESPAÇO PARA PULAR</p>
+</section>
+
+<section id="gameScreen" class="screen">
+ <div id="hud">
+  <button onclick="goMenu()">← MENU</button>
+  <b id="levelText">FASE 1</b>
+  <span id="progress">0%</span>
+  <button onclick="restart()">↻</button>
+ </div>
+ <canvas id="game" width="900" height="500"></canvas>
+ <div id="message"></div>
+ <button id="nextButton" style="display:none" onclick="nextLevel()">PRÓXIMA FASE</button>
+ <button id="retryButton" style="display:none" onclick="restart()">TENTAR NOVAMENTE</button>
+ <p>ESPAÇO = PULAR</p>
+</section>
+
+</div>
+
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+const W=900,H=500;
+const FLOOR=410;
+
+let level=1,unlocked=1;
+let running=false,dead=false,won=false;
+let camera=0,progress=0;
+let player={x:130,y:FLOOR-30,size:30,vy:0};
+let obstacles=[];
+let audio=null,musicOn=true,musicTimer=null,note=0;
+
+try{
+ unlocked=Math.max(1,Number(localStorage.getItem("gp-unlocked"))||1);
+}catch(e){}
+
+const colors=["#49e7a0","#55baff","#ffb34c","#ff547b"];
+
+function inverted(){return level>=31}
+function color(){return colors[Math.floor((level-1)/10)]}
+
+function music(){
+ if(!musicOn||musicTimer)return;
+ try{
+  audio=audio||new(window.AudioContext||window.webkitAudioContext)();
+  audio.resume();
+  const notes=[523,659,784,659,587,698,880,698,523,784,880,1046];
+  musicTimer=setInterval(()=>{
+   if(!musicOn)return;
+   const osc=audio.createOscillator();
+   const gain=audio.createGain();
+   osc.type="triangle";
+   osc.frequency.value=notes[note++%notes.length];
+   gain.gain.setValueAtTime(.0001,audio.currentTime);
+   gain.gain.exponentialRampToValueAtTime(.035,audio.currentTime+.02);
+   gain.gain.exponentialRampToValueAtTime(.0001,audio.currentTime+.18);
+   osc.connect(gain);gain.connect(audio.destination);
+   osc.start();osc.stop(audio.currentTime+.2);
+  },190);
+ }catch(e){}
+}
+
+function toggleMusic(){
+ musicOn=!musicOn;
+ document.getElementById("musicButton").textContent=
+ "♫ MÚSICA: "+(musicOn?"ON":"OFF");
+ if(musicOn)music();
+ else if(musicTimer){clearInterval(musicTimer);musicTimer=null}
+}
+
+function toggleLevels(){
+ const area=document.getElementById("levelArea");
+ area.style.display=area.style.display==="none"?"block":"none";
+ buildLevels();
+}
+
+function buildLevels(){
+ const grid=document.getElementById("levels");
+ grid.innerHTML="";
+ for(let i=1;i<=40;i++){
+  const b=document.createElement("button");
+  b.disabled=i>unlocked;
+  b.innerHTML=(i>unlocked?"🔒 ":"")+i+
+  "<br><small>"+(i<=10?"FÁCIL":i<=20?"MÉDIO":i<=30?"DIFÍCIL":"INVERTIDA")+"</small>";
+  b.onclick=()=>startGame(i);
+  grid.appendChild(b);
+ }
+}
+
+function createObstacles(){
+ obstacles=[];
+ let x=550;
+ const count=12+level;
+ for(let i=0;i<count;i++){
+  x+=260+Math.random()*100;
+  obstacles.push({
+   x,
+   w:35,
+   h:35+Math.random()*(15+level*1.5)
+  });
+ }
+}
+
+function startGame(n){
+ level=n;
+ running=true;dead=false;won=false;
+ camera=0;progress=0;
+ player.y=inverted()?75:FLOOR-30;
+ player.vy=0;
+ createObstacles();
+ document.getElementById("menu").style.display="none";
+ document.getElementById("gameScreen").style.display="block";
+ document.getElementById("levelText").textContent="FASE "+level+
+ (inverted()?" • INVERTIDA":"");
+ document.getElementById("message").textContent="";
+ document.getElementById("nextButton").style.display="none";
+ document.getElementById("retryButton").style.display="none";
+ music();
+ requestAnimationFrame(loop);
+}
+
+function restart(){startGame(level)}
+function goMenu(){
+ running=false;
+ document.getElementById("gameScreen").style.display="none";
+ document.getElementById("menu").style.display="block";
+ buildLevels();
+}
+
+function jump(){
+ if(!running)return;
+ const onGround=inverted()?player.y<=75:player.y>=FLOOR-30;
+ if(onGround)player.vy=inverted()?8:-8;
+ music();
+}
+
+function nextLevel(){
+ if(level<40)startGame(level+1);
+ else startGame(1);
+}
+
+function lose(){
+ if(!running)return;
+ running=false;dead=true;
+ document.getElementById("message").textContent="VOCÊ BATEU!";
+ document.getElementById("retryButton").style.display="inline-block";
+}
+
+function win(){
+ running=false;won=true;
+ unlocked=Math.max(unlocked,Math.min(40,level+1));
+ try{localStorage.setItem("gp-unlocked",unlocked)}catch(e){}
+ document.getElementById("message").textContent="FASE CONCLUÍDA! 🏆";
+ document.getElementById("nextButton").style.display="inline-block";
+ buildLevels();
+}
+
+function draw(){
+ ctx.clearRect(0,0,W,H);
+ const inv=inverted();
+ const base=inv?75:FLOOR;
+
+ const bg=ctx.createLinearGradient(0,0,0,H);
+ bg.addColorStop(0,"#111d46");
+ bg.addColorStop(1,"#080b1c");
+ ctx.fillStyle=bg;ctx.fillRect(0,0,W,H);
+
+ ctx.strokeStyle="#26365c";
+ for(let x=-(camera*.3%60);x<W;x+=60){
+  ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();
+ }
+
+ ctx.fillStyle="#17274c";
+ ctx.fillRect(0,inv?0:FLOOR,W,inv?base:H-FLOOR);
+
+ ctx.shadowColor=color();ctx.shadowBlur=18;
+ ctx.fillStyle=color();ctx.fillRect(0,base,W,4);
+ ctx.shadowBlur=0;
+
+ for(const o of obstacles){
+  const x=o.x-camera;
+  if(x<-60||x>W+60)continue;
+
+  ctx.fillStyle="#ff3c91";
+  ctx.shadowColor="#ff3c91";ctx.shadowBlur=14;
+  ctx.beginPath();
+
+  if(inv){
+   ctx.moveTo(x,base);
+   ctx.lineTo(x+o.w/2,base+o.h);
+   ctx.lineTo(x+o.w,base);
+  }else{
+   ctx.moveTo(x,FLOOR);
+   ctx.lineTo(x+o.w/2,FLOOR-o.h);
+   ctx.lineTo(x+o.w,FLOOR);
+  }
+  ctx.closePath();ctx.fill();ctx.shadowBlur=0;
+ }
+
+ ctx.save();
+ ctx.translate(player.x+15,player.y+15);
+ ctx.rotate(camera/45);
+ ctx.fillStyle=color();
+ ctx.shadowColor=color();ctx.shadowBlur=25;
+ ctx.fillRect(-15,-15,30,30);
+ ctx.strokeStyle="white";ctx.lineWidth=2;
+ ctx.strokeRect(-10,-10,20,20);
+ ctx.restore();
+
+ ctx.fillStyle="white";ctx.font="bold 18px Arial";
+ ctx.fillText("GRAVITY PULSE",20,30);
+}
+
+function loop(){
+ if(!running)return;
+
+ const inv=inverted();
+ const speed=4+level*.12;
+
+ player.vy+=.48;
+ player.y+=player.vy;
+
+ if(!inv&&player.y>FLOOR-30){
+  player.y=FLOOR-30;player.vy=0;
+ }
+ if(inv&&player.y<75){
+  player.y=75;player.vy=0;
+ }
+
+ camera+=speed;
+ progress=Math.min(100,Math.floor(camera/(obstacles.at(-1).x+300)*100));
+ document.getElementById("progress").textContent=progress+"%";
+
+ for(const o of obstacles){
+  const ox=o.x-camera;
+  const oy=inv?75:FLOOR-o.h;
+  const hit=
+   player.x+player.size>ox+5&&
+   player.x<ox+o.w-5&&
+   player.y+player.size>oy+5&&
+   player.y<oy+o.h-5;
+
+  if(hit){lose();break}
+ }
+
+ draw();
+
+ if(camera>obstacles.at(-1).x+300){win();return}
+ requestAnimationFrame(loop);
+}
+
+document.addEventListener("keydown",e=>{
+ if(e.code==="Space"){
+  e.preventDefault();
+  if(!e.repeat)jump();
+ }
+});
+
+canvas.addEventListener("pointerdown",e=>{
+ e.preventDefault();jump();
+});
+
+buildLevels();
+</script>
+</body>
+</html>
+
